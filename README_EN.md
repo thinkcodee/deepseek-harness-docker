@@ -88,8 +88,19 @@ The resolution lives in `scripts/resolve-dsh-version.sh`; see
 >
 > **Probe interval: every 2 hours** (cron `0 */2 * * *`). Thanks to the de-duplication above, a
 > probe that finds no new release only runs the `resolve` job (~20 seconds) and exits, so the cost
-> is negligible. As soon as upstream publishes a new version, it is picked up, built and released
-> within at most 2 hours.
+> is negligible.
+>
+> ⚠️ **Actual latency of scheduled runs**: GitHub Actions cron is queued by the platform and is
+> **not guaranteed to fire on time**. In this repository the cron `0 1 * * *` was observed landing
+> **6–8.5 hours** later than its nominal time (and once went missing for 10 consecutive days).
+> So "every 2 hours" is the nominal interval; after an upstream release the image is typically
+> built and published within hours — up to a day. When you need the newest version right away,
+> trigger a manual run (Actions → Run workflow); the image is ready in roughly 15 minutes.
+>
+> **Check any time**: run `scripts/check-latest-version.sh` locally to compare the newest npm
+> release against the image versions this repository has already published. Exit code 0 = up to
+> date, 10 = a new version needs building, 1 = the query failed. Add `--json` for machine-readable
+> output.
 
 ## Differences Between the Tags
 
