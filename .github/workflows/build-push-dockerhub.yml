@@ -47,8 +47,10 @@ on:
       - 'scripts/resolve-dsh-version.sh'
       - '.github/workflows/build-push-dockerhub.yml'
   schedule:
-    # 每天 01:00 UTC = 09:00 Asia/Shanghai，自动跟随官方版本重打
-    - cron: '0 1 * * *'
+    # 每 2 小时探测一次 npm 上是否发布了新版本（含 alpha/beta/rc 等预发布通道）。
+    # 幂等：若 auto 解析到的版本已经发布过镜像，本次定时触发只跑 resolve（约 20 秒）
+    # 就跳过构建，不会重复消耗构建额度——所以高频探测的成本可以忽略。
+    - cron: '0 */2 * * *'
 
 permissions:
   contents: write   # 建 tag / Release
