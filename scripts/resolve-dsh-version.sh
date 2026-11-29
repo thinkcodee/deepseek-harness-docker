@@ -141,8 +141,18 @@ already_published() {
   local repo="${DSH_IMAGE_REPO:-${GITHUB_REPOSITORY:-}}"
   [ -n "$repo" ] || return 1
   local tag="dsh-v$v"
-  # 用 git ls-remote 查远端 tag：不需要 API token，也不需要克隆
-  git ls-remote --tags "https://github.com/$repo.git" "refs/tags/$tag" 2>/dev/null | grep -q .
+  # 用 git ls-remote 查远端 tag：不需要 API token，也不需要克隆。
+  # pattern 是完整 ref 的精确匹配（已实测：dsh-v0.2.3-alpha.3 不会误命中
+  # dsh-v0.2.3-alpha.30 或 dsh-v0.2.3-alpha.3-extra）。
+  # 网络失败时命令非 0 退出且输出为空 —— 一律按「未发布」处理（保守方向：
+  # 最多重复构建一次，绝不会因为一次网络抖动就漏掉新版本）。
+  local out rc=0
+  out="$(timeout 60 git ls-remote --tags "https://github.com/$repo.git" "refs/tags/$tag" 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "::warning::查询远端 tag $tag 失败（git ls-remote 退出码 $rc），按「未发布」处理，本次会照常构建" >&2
+    return 1
+  fi
+  printf '%s' "$out" | grep -q .
 }
 
 channel=""
