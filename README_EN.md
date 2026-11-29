@@ -85,6 +85,11 @@ The resolution lives in `scripts/resolve-dsh-version.sh`; see
 > as an image (a `dsh-v<version>` tag exists on GitHub), the scheduled pipeline skips the build
 > and exits without burning build minutes. Manual runs (Actions → Run workflow) and pushes always
 > build — trigger manually to rebuild the same version.
+>
+> **Probe interval: every 2 hours** (cron `0 */2 * * *`). Thanks to the de-duplication above, a
+> probe that finds no new release only runs the `resolve` job (~20 seconds) and exits, so the cost
+> is negligible. As soon as upstream publishes a new version, it is picked up, built and released
+> within at most 2 hours.
 
 ## Differences Between the Tags
 
