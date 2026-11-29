@@ -75,8 +75,12 @@ GitHub Actions 流水线会自动解析版本：默认取 npm 上**发布最新*
 解析逻辑见 `scripts/resolve-dsh-version.sh`，细节见 [MAINTENANCE.md](MAINTENANCE.md)。
 
 > **dist-tag 不等于「最新发布」**：官方可能只给 `alpha` 通道打 tag，此时 `next`/`latest` 会落后于
-> 已经发布的更高版本（例：`next`=`0.2.2-rc.5`，但已发布的 `0.2.3-alpha.2` 没有任何 tag 指向）。
+> 已经发布的更高版本（例：`next`=`0.2.2-rc.5`，但已发布的 `0.2.3-alpha.3` 没有任何 tag 指向）。
 > 流水线的默认 `auto` 通道按**发布时间**取最新，因此不会漏掉官方已发的新版本。
+>
+> **定时触发会判重**：若 `auto` 解析到的版本已经发布过镜像（GitHub 上已有 `dsh-v<版本>` tag），
+> 定时流水线会跳过构建直接退出，不重复消耗构建额度。手动触发（Actions → Run workflow）与
+> push 触发一律强制构建——要重打同一个版本，走手动触发即可。
 
 ## 各 tag 的区别
 

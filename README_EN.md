@@ -78,8 +78,13 @@ The resolution lives in `scripts/resolve-dsh-version.sh`; see
 
 > **A dist-tag is not the same as "latest published"**: the official team may only tag the `alpha`
 > channel, in which case `next`/`latest` lag behind a higher version that is already published
-> (e.g. `next`=`0.2.2-rc.5` while the published `0.2.3-alpha.2` has no tag pointing at it).
+> (e.g. `next`=`0.2.2-rc.5` while the published `0.2.3-alpha.3` has no tag pointing at it).
 > The pipeline's default `auto` channel picks by **publish time**, so it never misses a release.
+>
+> **Scheduled runs de-duplicate**: if the version resolved by `auto` has already been published
+> as an image (a `dsh-v<version>` tag exists on GitHub), the scheduled pipeline skips the build
+> and exits without burning build minutes. Manual runs (Actions → Run workflow) and pushes always
+> build — trigger manually to rebuild the same version.
 
 ## Differences Between the Tags
 
