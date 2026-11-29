@@ -11,13 +11,17 @@
 | 本仓库 | https://github.com/thinkcodee/deepseek-harness-docker （fork） |
 | 同步状态 | 与上游一致：**behind 0**（上游 HEAD `9e87934`）；ahead 均为本仓库自有提交（Docker Hub 流水线改造、CI 版本回填），不参与上游比对 |
 | 上游最后提交 | 2026-09-09 |
-| 已核对版本 | 0.2.3-alpha.2（2026-11-26 CI 构建） |
-| npm 标签 | `next` = 0.2.2-rc.5，`latest` = 0.2.2-rc.5，`auto`（发布最新） = 0.2.3-alpha.2 |
+| 已核对版本 | 0.2.3-alpha.3（2026-11-29 CI 构建） |
+| npm 标签 | `next` = 0.2.2-rc.5，`latest` = 0.2.2-rc.5，`auto`（发布最新） = 0.2.3-alpha.3 |
 | 官方最新 tag | `dsh-v0.2.2-rc.2`（deepseek-harness 仓库，2026-11-11 更新） |
 
 > **注意**：dist-tag 不等于「最新发布」。官方可能只给 `alpha` 通道打 tag，此时 `next`/`latest`
-> 会落后于已经发布的更高版本（例：`next`=`0.2.2-rc.5`，但已发布的 `0.2.3-alpha.2` 没有任何 tag 指向）。
+> 会落后于已经发布的更高版本（例：`next`=`0.2.2-rc.5`，但已发布的 `0.2.3-alpha.3` 没有任何 tag 指向）。
 > CI 的 `auto` 通道按**发布时间**取最新，因此不会漏掉官方已发的新版本。
+>
+> **幂等**：定时触发时若 `auto` 解析到的版本已经发布过镜像（GitHub 上已有 `dsh-v<版本>` tag），
+> 流水线会跳过构建并原样退出，不重复烧构建机额度。手动触发与 push 触发一律强制构建，
+> 需要重打同一版本请走手动触发（Actions → Build & Push → Run workflow）。
 
 ## 为什么会「打包版本落后」
 

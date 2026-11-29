@@ -21,6 +21,11 @@
 #   version=<具体版本号>
 #   channel=<auto|dist-tag|exact>       解析方式，便于日志与回填
 #   dist_tag=<解析时命中的 dist-tag>    auto / 具体版本时为空
+#   published=<true|false>              该版本是否已发布过镜像（GitHub 上有 dsh-v<版本> tag）
+#
+# published 的用途（幂等）：定时流水线每次都会跑，若目标版本已构建发布过，
+# 就不必再烧一次构建机额度、也不必覆盖 latest 标签。
+# 只有「定时触发 + auto 通道 + published=true」才跳过；手动触发与 push 触发一律构建。
 #
 # 退出码：0 成功；1 解析失败 / 版本不存在。
 
@@ -128,8 +133,21 @@ version_exists() {
   [ "$code" = "200" ]
 }
 
+# 该版本是否已经作为镜像发布过（GitHub 上有 dsh-v<版本> 的 tag）。
+# 用于幂等：定时流水线高频触发时，若目标版本已构建发布过，就不必再烧一次构建。
+# 只在 auto 通道下用于「跳过」的判断；手动指定版本时永远强制构建。
+already_published() {
+  local v="$1"
+  local repo="${DSH_IMAGE_REPO:-${GITHUB_REPOSITORY:-}}"
+  [ -n "$repo" ] || return 1
+  local tag="dsh-v$v"
+  # 用 git ls-remote 查远端 tag：不需要 API token，也不需要克隆
+  git ls-remote --tags "https://github.com/$repo.git" "refs/tags/$tag" 2>/dev/null | grep -q .
+}
+
 channel=""
 dist_tag=""
+published="false"
 
 case "$input" in
   auto|latest-published|newest)
@@ -154,17 +172,26 @@ if ! version_exists "$version"; then
   exit 1
 fi
 
+if already_published "$version"; then
+  published="true"
+fi
+
 case "$channel" in
   auto)     echo "auto（npm 上发布最新的版本，含 alpha/beta/rc）→ $version" ;;
   dist-tag) echo "npm dist-tag '$dist_tag' → $version" ;;
   exact)    echo "指定具体版本 → $version" ;;
 esac
 
+if [ "$published" = "true" ]; then
+  echo "该版本已发布过镜像（dsh-v$version 已存在）"
+fi
+
 if [ "$mode" = "github-output" ]; then
   {
     echo "version=$version"
     echo "channel=$channel"
     echo "dist_tag=$dist_tag"
+    echo "published=$published"
   } >> "$GITHUB_OUTPUT"
 fi
 

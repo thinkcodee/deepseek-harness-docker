@@ -73,6 +73,8 @@ jobs:
       variants: ${{ steps.matrix.outputs.variants }}
       platforms: ${{ steps.ver.outputs.platforms }}
       channel: ${{ steps.ver.outputs.channel }}
+      published: ${{ steps.ver.outputs.published }}
+      should_build: ${{ steps.ver.outputs.should_build }}
     steps:
       - uses: actions/checkout@v4
 
@@ -114,7 +116,25 @@ jobs:
           # 所以这里直接读回刚写入 GITHUB_OUTPUT 的值。
           RESOLVED_VERSION="$(grep -E '^version=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2-)"
           RESOLVED_CHANNEL="$(grep -E '^channel=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2-)"
+          RESOLVED_PUBLISHED="$(grep -E '^published=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2-)"
           echo "✅ 将构建 DSH $RESOLVED_VERSION（$PLATFORMS，解析方式 $RESOLVED_CHANNEL）"
+
+          # 幂等：定时触发 + auto 通道 + 该版本已发布过 → 跳过构建。
+          # 理由：schedule 每天都会跑，若不判重，同一个版本会被反复构建推送，
+          # 白烧构建机额度且覆盖 latest 标签。
+          # 手动触发（workflow_dispatch）与 push 触发一律构建：
+          #   - 手动指定了版本，用户就是要重打；
+          #   - push 说明 Dockerfile/脚本变了，镜像必须跟着变。
+          SHOULD_BUILD=true
+          if [ "${{ github.event_name }}" = "schedule" ] \
+             && [ "$RESOLVED_CHANNEL" = "auto" ] \
+             && [ "$RESOLVED_PUBLISHED" = "true" ]; then
+            SHOULD_BUILD=false
+          fi
+          echo "should_build=$SHOULD_BUILD" >> "$GITHUB_OUTPUT"
+          if [ "$SHOULD_BUILD" = "false" ]; then
+            echo "⏭️ DSH $RESOLVED_VERSION 已发布过镜像，本次定时触发跳过构建（要强制重打请手动触发）"
+          fi
 
       - name: 生成变体矩阵
         id: matrix
@@ -134,6 +154,7 @@ jobs:
   build:
     name: 构建 ${{ matrix.variant }}
     needs: resolve
+    if: needs.resolve.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -213,6 +234,8 @@ jobs:
   verify:
     name: 校验镜像内版本
     needs: [resolve, build]
+    # build 被跳过（幂等命中）时，本 job 一并跳过，不算失败
+    if: needs.resolve.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: docker/setup-buildx-action@v3
@@ -262,7 +285,11 @@ jobs:
     needs: [resolve, verify]
     runs-on: ubuntu-latest
     # push 触发时不回填，避免自动提交造成循环
-    if: github.event_name != 'push' && inputs.update_maintenance != false
+    # build 被跳过（幂等命中）时也不回填
+    if: >-
+      github.event_name != 'push'
+      && inputs.update_maintenance != false
+      && needs.resolve.outputs.should_build == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -299,7 +326,8 @@ jobs:
     name: 打 tag 并发布源码
     needs: [resolve, verify, record]
     # record 被跳过（push 触发）时仍要发布；verify 失败则不发布
-    if: always() && needs.verify.result == 'success'
+    # build 被跳过（幂等命中）时同样不发布——版本已发过，无需重复打 tag
+    if: always() && needs.verify.result == 'success' && needs.resolve.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
