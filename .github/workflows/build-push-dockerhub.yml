@@ -8,19 +8,22 @@ name: Build & Push (Docker Hub)
 # 而不是「构建那一刻的 next」。
 #
 # 版本解析（scripts/resolve-dsh-version.sh）：
+#   github           取上游 deepseek-ai/deepseek-harness 最新 Release 的版本号（定时触发默认）
 #   auto             取 npm 上**发布最新**的版本（含 alpha / beta / rc 等预发布通道）
 #   next/latest/...  取该 npm dist-tag 指向的版本
 #   0.2.3-alpha.2    指定具体版本
-# 为什么 auto 不是「取 next」：dist-tag 是官方推荐位，next/latest 未必指向最新发布的版本
-# （例如官方只给 alpha 通道打 tag 时，更高的 rc/正式版可能还没被任何 tag 指向），
-# 只跟 next 会漏掉官方已发布的新版本。auto 按 semver 优先级 + 发布时间取最新。
+# 为什么定时触发用 github 而不是 npm：用户诉求是「上游 GitHub 仓库发版才构建镜像」，
+# 因此直接读上游 Releases（按 published_at 取最新，剥离 dsh-v 前缀）作为发版信号最准确。
+# npm 版本仅用于校验该版本真实存在（Dockerfile 构建时 npm install 需要）。
+# auto 作为备用通道保留（手动触发可选）：按 semver 优先级 + 发布时间取 npm 最新，
+# 因为 dist-tag 是官方推荐位，next/latest 未必指向最新发布的版本。
 on:
   workflow_dispatch:
     inputs:
       dsh_version:
-        description: '要打包的 DSH 版本：auto = npm 上发布最新的版本（含 alpha/beta/rc）；也可用 npm 标签（next/latest/alpha）或具体版本号（如 0.2.3-alpha.2）'
+        description: '要打包的 DSH 版本：github = 上游 GitHub 最新 Release（推荐）；auto = npm 上发布最新的版本；也可用 npm 标签（next/latest/alpha）或具体版本号（如 0.2.3-alpha.2）'
         required: false
-        default: 'auto'
+        default: 'github'
       platforms:
         description: '目标架构（逗号分隔，默认 x86_64 + ARM64；32 位 arm/v7 无官方 Node 24 镜像，不支持）'
         required: false
@@ -47,9 +50,11 @@ on:
       - 'scripts/resolve-dsh-version.sh'
       - '.github/workflows/build-push-dockerhub.yml'
   schedule:
-    # 每 2 小时探测一次 npm 上是否发布了新版本（含 alpha/beta/rc 等预发布通道）。
-    # 幂等：若 auto 解析到的版本已经发布过镜像，本次定时触发只跑 resolve（约 20 秒）
+    # 每 2 小时探测一次上游 GitHub 仓库（deepseek-ai/deepseek-harness）是否发布了新 Release。
+    # 这已满足「每天自动检查」（每天 12 次），且比一天一次更能抵消 GitHub cron 的排队延迟。
+    # 幂等：若最新 Release 的版本已经发布过镜像，本次定时触发只跑 resolve（约 20 秒）
     # 就跳过构建，不会重复消耗构建额度——所以高频探测的成本可以忽略。
+    # 如需严格每天一次，把下面改成 '0 1 * * *'（UTC 01:00 = 北京 09:00）即可。
     - cron: '0 */2 * * *'
 
 permissions:
@@ -97,8 +102,12 @@ jobs:
       - name: 解析 DSH 版本（钉成具体版本号）
         id: ver
         env:
-          RAW: ${{ github.event.inputs.dsh_version || 'auto' }}
+          # 定时触发一律读上游 GitHub 最新 Release；手动/push 触发用用户指定值（默认 github）。
+          RAW: ${{ github.event_name == 'schedule' && 'github' || (github.event.inputs.dsh_version || 'github') }}
           PLATFORMS: ${{ github.event.inputs.platforms || 'linux/amd64,linux/arm64' }}
+          # 带 token 调 GitHub API，避开匿名 60 次/小时的共享 IP 限流；只读公开 Release，够用。
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DSH_UPSTREAM_REPO: ${{ vars.DSH_UPSTREAM_REPO || 'deepseek-ai/deepseek-harness' }}
         run: |
           set -euo pipefail
           # 32 位 ARM 硬阻断：dsh 要求 Node >= 24.9.0，而 Node 24/26/27 官方镜像只发布
@@ -109,9 +118,10 @@ jobs:
             exit 1
           fi
           # 版本解析统一收敛到 scripts/resolve-dsh-version.sh：
+          #   github → 上游 GitHub 最新 Release（定时触发默认，剥离 dsh-v 前缀）；
           #   auto → npm 上发布最新的版本（含 alpha/beta/rc）；next/latest/... → 对应 dist-tag；
-          #   0.2.3-alpha.2 → 具体版本。解析后仍会校验该版本在 npm 上真实存在。
-          # 脚本用 --github-output 顺带写出 version / channel / dist_tag 三个输出。
+          #   0.2.3-alpha.2 → 具体版本。所有通道解析后都会校验该版本在 npm 上真实存在。
+          # 脚本用 --github-output 顺带写出 version / channel / published 等输出。
           scripts/resolve-dsh-version.sh "$RAW" --github-output
           echo "platforms=$PLATFORMS" >> "$GITHUB_OUTPUT"
           # 注意：同一步骤内不能用 ${{ steps.ver.outputs.* }}（本步骤的 outputs 此刻还没生效），
@@ -121,15 +131,15 @@ jobs:
           RESOLVED_PUBLISHED="$(grep -E '^published=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2-)"
           echo "✅ 将构建 DSH $RESOLVED_VERSION（$PLATFORMS，解析方式 $RESOLVED_CHANNEL）"
 
-          # 幂等：定时触发 + auto 通道 + 该版本已发布过 → 跳过构建。
-          # 理由：schedule 每天都会跑，若不判重，同一个版本会被反复构建推送，
+          # 幂等：定时触发 + github/auto 通道 + 该版本已发布过 → 跳过构建。
+          # 理由：schedule 每 2 小时都会跑，若不判重，同一个 Release 会被反复构建推送，
           # 白烧构建机额度且覆盖 latest 标签。
           # 手动触发（workflow_dispatch）与 push 触发一律构建：
           #   - 手动指定了版本，用户就是要重打；
           #   - push 说明 Dockerfile/脚本变了，镜像必须跟着变。
           SHOULD_BUILD=true
           if [ "${{ github.event_name }}" = "schedule" ] \
-             && [ "$RESOLVED_CHANNEL" = "auto" ] \
+             && { [ "$RESOLVED_CHANNEL" = "github" ] || [ "$RESOLVED_CHANNEL" = "auto" ]; } \
              && [ "$RESOLVED_PUBLISHED" = "true" ]; then
             SHOULD_BUILD=false
           fi

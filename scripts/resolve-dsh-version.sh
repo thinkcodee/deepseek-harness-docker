@@ -6,12 +6,19 @@
 #   scripts/resolve-dsh-version.sh <输入> --github-output   # 追加写入 $GITHUB_OUTPUT
 #
 # 输入可以是：
+#   github              取上游 GitHub 仓库的最新 Release 版本号（定时触发推荐，严格以「官方发版」为准）
 #   auto                取 npm 上**发布最新**的版本（含 alpha / beta / rc 等预发布通道）
 #   latest / next / alpha / beta / <任意 dist-tag>   取该 dist-tag 指向的版本
 #   0.2.3-alpha.2       具体版本号，直接使用
 #   empty               等同 auto
 #
-# 为什么要有 auto：
+# 为什么要有 github 通道：
+#   用户诉求是「上游 GitHub 仓库发版才构建镜像」，因此定时触发直接读 deepseek-ai/deepseek-harness
+#   的 Releases 列表，按 published_at 取最新一条，从 tag_name（形如 dsh-v0.3.0-rc.2）剥离前缀。
+#   不能用 GitHub 的 /releases/latest 接口：上游目前全是预发布版，该接口会返回 404。
+#   npm 在这里只做「版本真实存在」的校验（Dockerfile 构建时要 npm install 该版本）。
+#
+# 为什么还要保留 auto：
 #   dist-tag 是「官方推荐位」，会随官方策略移动。next/latest 指向的版本并不总是最新发布的，
 #   例如官方可能只给 alpha 通道打 tag，而更高版本的 rc/正式版还没被任何 tag 指向。
 #   定时构建若只跟 next，就会漏掉官方已发布的新版本。auto 直接按 semver 优先级 + 发布时间
@@ -19,13 +26,13 @@
 #
 # 输出（--github-output 时）：
 #   version=<具体版本号>
-#   channel=<auto|dist-tag|exact>       解析方式，便于日志与回填
-#   dist_tag=<解析时命中的 dist-tag>    auto / 具体版本时为空
-#   published=<true|false>              该版本是否已发布过镜像（GitHub 上有 dsh-v<版本> tag）
+#   channel=<github|auto|dist-tag|exact>  解析方式，便于日志与回填
+#   dist_tag=<解析时命中的 dist-tag>      github / auto / 具体版本时为空
+#   published=<true|false>                该版本是否已发布过镜像（GitHub 上有 dsh-v<版本> tag）
 #
-# published 的用途（幂等）：定时流水线每次都会跑，若目标版本已构建发布过，
+# published 的用途（幂等）：定时流水线每天都会跑，若目标版本已构建发布过，
 # 就不必再烧一次构建机额度、也不必覆盖 latest 标签。
-# 只有「定时触发 + auto 通道 + published=true」才跳过；手动触发与 push 触发一律构建。
+# 只有「定时触发 + github/auto 通道 + published=true」才跳过；手动触发与 push 触发一律构建。
 #
 # 退出码：0 成功；1 解析失败 / 版本不存在。
 
@@ -33,6 +40,7 @@ set -euo pipefail
 
 PKG="${DSH_PACKAGE:-@deepseek-ai/dsh}"
 REGISTRY="${NPM_REGISTRY:-https://registry.npmjs.org}"
+UPSTREAM="${DSH_UPSTREAM_REPO:-deepseek-ai/deepseek-harness}"   # 上游仓库，可用环境变量覆盖
 
 input="${1:-auto}"
 mode="stdout"
@@ -47,6 +55,42 @@ input="$(printf '%s' "$input" | tr -d '[:space:]')"
 
 fetch_pkg_meta() {
   curl -fsSL --max-time 60 "$REGISTRY/$PKG"
+}
+
+# 从上游 GitHub Releases 里取「发布时间最新」的一条，解析出版本号。
+# 关键点：
+#   1) 不能用 /releases/latest —— 上游全是预发布版时该接口返回 404；
+#      用 /releases 列表 + published_at 排序，才能覆盖 alpha/beta/rc/正式版。
+#   2) 排除 draft；tag_name 形如 dsh-v0.3.0-rc.2，剥离 dsh-v 或 v 前缀。
+#   3) GH_TOKEN 可选：提供了就带上，避免 Actions 共享 IP 触发 60 次/小时的匿名限流。
+resolve_github_release() {
+  local headers=(-H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28')
+  if [ -n "${GH_TOKEN:-}" ]; then
+    headers+=(-H "Authorization: Bearer $GH_TOKEN")
+  fi
+  curl -fsSL --max-time 60 "${headers[@]}" \
+    "https://api.github.com/repos/$UPSTREAM/releases?per_page=100" \
+  | node -e '
+    let s = "";
+    process.stdin.on("data", d => s += d).on("end", () => {
+      let j;
+      try { j = JSON.parse(s); } catch (e) { console.error("GitHub API 返回非 JSON: " + s.slice(0, 200)); process.exit(1); }
+      if (!Array.isArray(j)) { console.error("GitHub API 错误: " + (j.message || JSON.stringify(j))); process.exit(1); }
+      const rels = j.filter(r => !r.draft && r.tag_name);
+      if (!rels.length) { console.error("上游仓库没有可用的 Release"); process.exit(1); }
+      rels.sort((a, b) => {
+        const ta = a.published_at || a.created_at || "";
+        const tb = b.published_at || b.created_at || "";
+        return tb < ta ? -1 : tb > ta ? 1 : 0;
+      });
+      const tag = rels[0].tag_name;
+      const v = tag.replace(/^dsh-v/, "").replace(/^v/, "");
+      if (!/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(v)) {
+        console.error("无法从 Release tag 解析版本号: " + tag); process.exit(1);
+      }
+      process.stdout.write(v);
+    });
+  '
 }
 
 # 从 npm packument 里挑出「发布最新」的版本：
@@ -160,6 +204,10 @@ dist_tag=""
 published="false"
 
 case "$input" in
+  github|gh|release)
+    version="$(resolve_github_release)"
+    channel="github"
+    ;;
   auto|latest-published|newest)
     version="$(resolve_latest)"
     channel="auto"
@@ -187,6 +235,7 @@ if already_published "$version"; then
 fi
 
 case "$channel" in
+  github)   echo "上游 GitHub Release（$UPSTREAM 最新）→ $version" ;;
   auto)     echo "auto（npm 上发布最新的版本，含 alpha/beta/rc）→ $version" ;;
   dist-tag) echo "npm dist-tag '$dist_tag' → $version" ;;
   exact)    echo "指定具体版本 → $version" ;;
