@@ -13,27 +13,28 @@
 | 上游最后提交 | 2026-09-09 |
 | 已核对版本 | 0.3.0-rc.2（2026-12-16 CI 构建） |
 | npm 标签 | `next` = 0.3.0-rc.2，`latest` = 0.3.0-rc.2，`auto`（发布最新） = 0.3.0-rc.2 |
-| 官方最新 tag | `dsh-v0.2.2-rc.2`（deepseek-harness 仓库，2026-11-11 更新） |
+| 官方最新 Release | `dsh-v0.3.0-rc.2`（deepseek-harness 仓库，2026-12-14 发布）—— 已构建为镜像 ✅ |
 
-> **注意**：dist-tag 不等于「最新发布」。官方可能只给 `alpha` 通道打 tag，此时 `next`/`latest`
-> 会落后于已经发布的更高版本（例：`next`=`0.2.2-rc.5`，但已发布的 `0.2.3-alpha.3` 没有任何 tag 指向）。
-> CI 的 `auto` 通道按**发布时间**取最新，因此不会漏掉官方已发的新版本。
+> **定时触发直接读上游 GitHub Release**：CI 定时触发走 `github` 通道，按 `published_at` 取
+> deepseek-ai/deepseek-harness 的最新 Release，剥离 `dsh-v` 前缀得到版本号。这样严格以「上游发版」
+> 为准。不能用 `/releases/latest` 接口（上游全是预发布版时返回 404）。解析后仍在 npm 校验版本存在。
+> `auto` 通道（按 npm 发布时间取最新）保留作手动触发的备用选项。
 >
-> **幂等**：定时触发时若 `auto` 解析到的版本已经发布过镜像（GitHub 上已有 `dsh-v<版本>` tag），
+> **幂等**：定时触发时若最新 Release 的版本已经发布过镜像（本仓库已有 `dsh-v<版本>` tag），
 > 流水线会跳过构建并原样退出，不重复烧构建机额度。手动触发与 push 触发一律强制构建，
 > 需要重打同一版本请走手动触发（Actions → Build & Push → Run workflow）。
 >
-> **探测频率**：定时任务每 2 小时跑一次（cron `0 */2 * * *`）。因为有上面的幂等判重，
-> 未发新版本时每次只跑 `resolve` 一个 job（约 20 秒）就退出。
+> **探测频率**：定时任务每 2 小时跑一次（cron `0 */2 * * *`，每天 12 次）。因为有上面的幂等判重，
+> 未发新版本时每次只跑 `resolve` 一个 job（约 20 秒）就退出。如需严格每天一次，改 cron 为 `0 1 * * *`。
 >
 > ⚠️ **定时触发会延迟**：GitHub Actions 的 cron 由平台排队执行，不保证准时。本仓库实测
 > cron `0 1 * * *` 的实际落点比标称时间晚 6~8.5 小时，也出现过连续 10 天没触发的记录。
 > 因此「每 2 小时」是标称间隔，官方发版后镜像通常在数小时到一天内被自动构建发布。
 > 要立刻拿到最新版本，走 Actions → Build & Push → Run workflow 手动触发（约 15 分钟出镜像）。
 >
-> **随时自查**：`scripts/check-latest-version.sh` 比对「npm 最新版本」与「本仓库已发布的镜像版本」，
+> **随时自查**：`scripts/check-latest-version.sh` 比对「上游 GitHub 最新 Release 版本」与「本仓库已发布的镜像版本」，
 > 退出码 0 = 已是最新，10 = 有新版本需要构建，1 = 查询失败；`--json` 输出机器可读结果。
-> 判据与 CI 的 auto 通道同源（都走 `scripts/resolve-dsh-version.sh`），结论不会打架。
+> 判据与 CI 的 `github` 通道同源（都走 `scripts/resolve-dsh-version.sh`），结论不会打架。
 
 ## 为什么会「打包版本落后」
 
@@ -102,21 +103,25 @@ git push origin main                      # 推到自己的 fork
 
 | 输入 | 解析结果 | 说明 |
 | --- | --- | --- |
-| `auto`（默认） | npm 上**发布最新**的版本 | 含 alpha / beta / rc 等所有预发布通道；按 semver 优先级 + 发布时间挑选 |
+| `github`（默认） | 上游 GitHub 仓库**最新 Release**的版本号 | 定时触发默认；按 `published_at` 取最新，剥离 `dsh-v` 前缀，覆盖 alpha/beta/rc/正式版 |
+| `auto` | npm 上**发布最新**的版本 | 含 alpha / beta / rc 等所有预发布通道；按 semver 优先级 + 发布时间挑选（手动备用） |
 | `next` / `latest` / `alpha` / `beta` … | 该 npm dist-tag 指向的版本 | 跟随官方推荐位；可能落后于「发布最新」 |
 | `0.2.3-alpha.2` | 该具体版本 | 完全锁定，可复现 |
 
 解析逻辑统一收敛在 `scripts/resolve-dsh-version.sh`，可单独运行：
 
 ```bash
-scripts/resolve-dsh-version.sh auto        # → 发布最新的版本号
+scripts/resolve-dsh-version.sh github      # → 上游最新 Release 的版本号
+scripts/resolve-dsh-version.sh auto        # → npm 发布最新的版本号
 scripts/resolve-dsh-version.sh next        # → next 标签指向的版本号
 scripts/resolve-dsh-version.sh 0.2.3-alpha.2
 ```
 
-**为什么 `auto` 不能等价于「取 next」**：dist-tag 是官方的推荐位，会随官方发版策略移动。
-当官方只给 `alpha` 通道打 tag 时，更高版本的 rc / 正式版可能已发布却没有任何 tag 指向，
-此时只跟 `next` 就会漏掉新版本。`auto` 直接按发布时间取最新，保证「官方一发版就自动跟上」。
+**为什么定时触发用 `github` 而不是 `auto`**：用户诉求是「上游 GitHub 仓库发版才构建镜像」，
+直接读 Release 最贴合该定义。上游 tag 形如 `dsh-v0.3.0-rc.2`，与本仓库镜像 tag 一一对应；
+按 `published_at` 排序能覆盖所有预发布通道。注意 `/releases/latest` 接口在上游全为预发布版时返回 404，
+因此改用 `/releases` 列表。`auto` 保留作手动备用：dist-tag 是官方推荐位会移动，
+当只给 `alpha` 打 tag 时 `next`/`latest` 会落后，`auto` 按发布时间取最新可避免漏版。
 
 一次运行产出 5 个镜像变体（基础 + `.build-variants` 里每个前缀）：`none`、`test`、`admin`、`devtools`、`devtools-min`。
 tag 规则（`<img>` = `DOCKERHUB_IMAGE`，默认 `<GitHub 仓库 owner>/deepseek-harness`）：

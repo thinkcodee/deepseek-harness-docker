@@ -70,25 +70,28 @@ docker build -t smanx/deepseek-harness .
 docker build --build-arg DSH_VERSION=0.2.3-alpha.2 -t smanx/deepseek-harness:0.2.3-alpha.2 .
 ```
 
-The GitHub Actions pipeline resolves the version automatically: by default it takes the **most
-recently published** version on npm (including alpha / beta / rc pre-release channels), and you can
-also pick a dist-tag (`next` / `latest` / `alpha` …) or an exact version when triggering it manually.
-The resolution lives in `scripts/resolve-dsh-version.sh`; see
-[MAINTENANCE.md](MAINTENANCE.md) for details.
+The GitHub Actions pipeline resolves the version automatically: **scheduled runs read the latest
+Release of the upstream [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)
+repository** (picked by publish time, with the `dsh-v` prefix stripped), so a new upstream release
+automatically triggers an image build. For manual runs you can also choose `auto` (latest published
+on npm), a dist-tag (`next` / `latest` / `alpha` …), or an exact version. The resolution lives in
+`scripts/resolve-dsh-version.sh`; see [MAINTENANCE.md](MAINTENANCE.md) for details.
 
-> **A dist-tag is not the same as "latest published"**: the official team may only tag the `alpha`
-> channel, in which case `next`/`latest` lag behind a higher version that is already published
-> (e.g. `next`=`0.2.2-rc.5` while the published `0.2.3-alpha.3` has no tag pointing at it).
-> The pipeline's default `auto` channel picks by **publish time**, so it never misses a release.
+> **Why scheduled runs read the upstream Release directly**: the goal is to build only when the
+> upstream repo cuts a release. Upstream tags look like `dsh-v0.3.0-rc.2`, matching image tags 1:1;
+> picking the newest by `published_at` covers alpha/beta/rc/stable alike. Note that GitHub's
+> `/releases/latest` endpoint returns 404 when all releases are prereleases, so it cannot be used.
+> The resolved version is still checked against npm for existence (needed by `npm install` at build).
 >
-> **Scheduled runs de-duplicate**: if the version resolved by `auto` has already been published
-> as an image (a `dsh-v<version>` tag exists on GitHub), the scheduled pipeline skips the build
+> **Scheduled runs de-duplicate**: if the latest Release's version has already been published
+> as an image (a `dsh-v<version>` tag exists in this repo), the scheduled pipeline skips the build
 > and exits without burning build minutes. Manual runs (Actions → Run workflow) and pushes always
 > build — trigger manually to rebuild the same version.
 >
-> **Probe interval: every 2 hours** (cron `0 */2 * * *`). Thanks to the de-duplication above, a
-> probe that finds no new release only runs the `resolve` job (~20 seconds) and exits, so the cost
-> is negligible.
+> **Probe interval: every 2 hours** (cron `0 */2 * * *`, i.e. 12 checks a day). Thanks to the
+> de-duplication above, a probe that finds no new release only runs the `resolve` job (~20 seconds)
+> and exits, so the cost is negligible. To check strictly once a day, change cron to `0 1 * * *`
+> (UTC 01:00 = Beijing 09:00).
 >
 > ⚠️ **Actual latency of scheduled runs**: GitHub Actions cron is queued by the platform and is
 > **not guaranteed to fire on time**. In this repository the cron `0 1 * * *` was observed landing
@@ -97,10 +100,10 @@ The resolution lives in `scripts/resolve-dsh-version.sh`; see
 > built and published within hours — up to a day. When you need the newest version right away,
 > trigger a manual run (Actions → Run workflow); the image is ready in roughly 15 minutes.
 >
-> **Check any time**: run `scripts/check-latest-version.sh` locally to compare the newest npm
-> release against the image versions this repository has already published. Exit code 0 = up to
-> date, 10 = a new version needs building, 1 = the query failed. Add `--json` for machine-readable
-> output.
+> **Check any time**: run `scripts/check-latest-version.sh` locally to compare the latest upstream
+> GitHub Release against the image versions this repository has already published — same source as
+> the CI `github` channel. Exit code 0 = up to date, 10 = a new version needs building, 1 = the query
+> failed. Add `--json` for machine-readable output.
 
 ## Differences Between the Tags
 

@@ -70,28 +70,32 @@ docker build -t smanx/deepseek-harness .
 docker build --build-arg DSH_VERSION=0.2.3-alpha.2 -t smanx/deepseek-harness:0.2.3-alpha.2 .
 ```
 
-GitHub Actions 流水线会自动解析版本：默认取 npm 上**发布最新**的版本（含 alpha / beta / rc 等
-预发布通道），也可在手动触发时指定 dist-tag（`next` / `latest` / `alpha` …）或具体版本号。
-解析逻辑见 `scripts/resolve-dsh-version.sh`，细节见 [MAINTENANCE.md](MAINTENANCE.md)。
+GitHub Actions 流水线会自动解析版本：**定时触发时读取上游
+[deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 仓库的最新 Release**
+（按发布时间取最新，剥离 `dsh-v` 前缀得到版本号），上游一发版就会自动构建发布镜像。
+手动触发时除默认值 `github` 外，也可选 `auto`（npm 上发布最新的版本）、dist-tag
+（`next` / `latest` / `alpha` …）或具体版本号。解析逻辑见 `scripts/resolve-dsh-version.sh`，
+细节见 [MAINTENANCE.md](MAINTENANCE.md)。
 
-> **dist-tag 不等于「最新发布」**：官方可能只给 `alpha` 通道打 tag，此时 `next`/`latest` 会落后于
-> 已经发布的更高版本（例：`next`=`0.2.2-rc.5`，但已发布的 `0.2.3-alpha.3` 没有任何 tag 指向）。
-> 流水线的默认 `auto` 通道按**发布时间**取最新，因此不会漏掉官方已发的新版本。
+> **为什么定时触发直接看上游 Release**：你的诉求是「上游发版才构建」。上游 Release tag 形如
+> `dsh-v0.3.0-rc.2`，与镜像 tag 一一对应；按 `published_at` 取最新，能覆盖 alpha/beta/rc/正式版。
+> 注意不能用 GitHub 的 `/releases/latest` 接口——上游全是预发布版时它会返回 404。
+> 解析出的版本号仍会在 npm 上校验真实存在（Dockerfile 构建时需要 `npm install`）。
 >
-> **定时触发会判重**：若 `auto` 解析到的版本已经发布过镜像（GitHub 上已有 `dsh-v<版本>` tag），
+> **定时触发会判重**：若最新 Release 的版本已经发布过镜像（本仓库已有 `dsh-v<版本>` tag），
 > 定时流水线会跳过构建直接退出，不重复消耗构建额度。手动触发（Actions → Run workflow）与
 > push 触发一律强制构建——要重打同一个版本，走手动触发即可。
 >
-> **探测频率：每 2 小时一次**（cron `0 */2 * * *`）。因为有上面的判重，未发新版本时每次定时触发
-> 只跑 `resolve` 一个 job（约 20 秒）就退出，成本可以忽略。
+> **探测频率：每 2 小时一次**（cron `0 */2 * * *`，即每天检查 12 次）。因为有上面的判重，未发新版本时每次定时触发
+> 只跑 `resolve` 一个 job（约 20 秒）就退出，成本可以忽略。若想改成严格每天一次，把 cron 改为 `0 1 * * *`（UTC 01:00 = 北京 09:00）。
 >
 > ⚠️ **定时触发的实际延迟**：GitHub Actions 的 cron 由平台排队执行，**不保证准时**。本仓库实测
 > cron `0 1 * * *` 的实际落点比标称时间晚 **6~8.5 小时**（且出现过连续 10 天没触发的记录）。
 > 所以「每 2 小时」是标称间隔，官方发版后镜像**通常在数小时到一天内**会被自动构建发布。
 > 需要立刻拿到最新版本，走 Actions → Run workflow 手动触发（约 15 分钟出镜像）。
 >
-> **随时自查**：本地跑 `scripts/check-latest-version.sh` 即可立刻比对「npm 最新版本」与
-> 「本仓库已发布的镜像版本」，退出码 0 = 已是最新，10 = 有新版本需要构建，1 = 查询失败。
+> **随时自查**：本地跑 `scripts/check-latest-version.sh` 即可立刻比对「上游 GitHub 最新 Release 版本」与
+> 「本仓库已发布的镜像版本」，判据与 CI 的 `github` 通道同源，退出码 0 = 已是最新，10 = 有新版本需要构建，1 = 查询失败。
 > 加 `--json` 输出机器可读结果。
 
 ## 各 tag 的区别
